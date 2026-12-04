@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import suppress
 import re
 import subprocess
 import sys
@@ -68,7 +69,8 @@ class SSHMonitorClient:
                 process.communicate(), timeout=timeout
             )
         except (TimeoutError, asyncio.CancelledError):
-            process.kill()
+            with suppress(ProcessLookupError):
+                process.kill()
             await process.wait()
             raise
 

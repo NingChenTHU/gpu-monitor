@@ -191,6 +191,29 @@ class SSHMonitorClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(process.killed)
         self.assertTrue(process.waited)
 
+    async def test_timeout_ignores_process_lookup_error_when_killing(self) -> None:
+        class ExitingProcess(BlockingProcess):
+            def kill(self) -> None:
+                self.killed = True
+                raise ProcessLookupError
+
+        process = ExitingProcess()
+
+        async def fake_create_subprocess_exec(*args: str, **kwargs: Any) -> object:
+            return process
+
+        with patch(
+            "gpu_monitor.ssh_client.asyncio.create_subprocess_exec",
+            fake_create_subprocess_exec,
+        ):
+            server = ServerConfig(host="gpu-a")
+            client = SSHMonitorClient([server])
+            with self.assertRaises(TimeoutError):
+                await client.run_probe(server, "nvidia-smi", timeout=0.01)
+
+        self.assertTrue(process.killed)
+        self.assertTrue(process.waited)
+
 
 class FakeProcess:
     def __init__(

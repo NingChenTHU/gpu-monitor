@@ -22,6 +22,7 @@ _NPU_SNAPSHOT_PROBE = (
     "{gsub(/^[ \\t]+|[ \\t]+$/, \"\", $2); split($2, a, /[[:space:]]+/); print a[1]}' "
     "| sort -nu); "
     "tmpdir=$(mktemp -d); "
+    "trap 'rm -rf \"$tmpdir\"' EXIT HUP INT TERM; "
     'for id in $ids; do '
     'npu-smi info -t proc-mem -i "$id" >"$tmpdir/$id" 2>/dev/null & '
     "done; "
