@@ -20,7 +20,7 @@ _COLLECTORS = {
 
 
 class DeviceMonitor:
-    """Refreshes device metrics on each server via SSH."""
+    """Polls device metrics on each server in the background via SSH."""
 
     def __init__(
         self,
@@ -43,10 +43,7 @@ class DeviceMonitor:
                 device_type=server.device_type,
                 warnings=["Waiting for first data"],
             )
-        self._lock = asyncio.Lock()
-        self._in_flight: dict[str, asyncio.Task[bool]] = {}
         self._background_tasks: list[asyncio.Task[None]] = []
-        self._last_success_at: dict[str, float] = {}
         self._consecutive_failures: dict[str, int] = {}
 
     def start(self) -> None:
@@ -60,7 +57,7 @@ class DeviceMonitor:
             self._background_tasks.append(task)
 
     async def stop(self) -> None:
-        tasks: list[asyncio.Task[object]] = [*self._background_tasks, *self._in_flight.values()]
+        tasks = list(self._background_tasks)
         self._background_tasks.clear()
         for task in tasks:
             task.cancel()
@@ -70,33 +67,9 @@ class DeviceMonitor:
     def get_snapshots(self) -> list[ServerSnapshot]:
         return [self._snapshots[host] for host in self._servers_by_host]
 
-    async def refresh_snapshot(
-        self, server_name: str, *, force: bool = False
-    ) -> ServerSnapshot:
-        try:
-            server = self._servers_by_host[server_name]
-        except KeyError:
-            raise KeyError(server_name) from None
-
-        async with self._lock:
-            if not force and self._snapshot_is_fresh(server.host):
-                return self._snapshots[server.host]
-
-        await self._refresh_server(server, allow_grace=not force)
-
-        async with self._lock:
-            return self._snapshots[server.host]
-
-    def _snapshot_is_fresh(self, server_name: str) -> bool:
-        succeeded_at = self._last_success_at.get(server_name)
-        if succeeded_at is None:
-            return False
-        age = asyncio.get_running_loop().time() - succeeded_at
-        return age < self._poll_interval_seconds
-
     async def _poll_loop(self, server: ServerConfig) -> None:
         while True:
-            succeeded = await self._refresh_server(server, allow_grace=True)
+            succeeded = await self._poll_once(server)
             delay = (
                 self._poll_interval_seconds
                 if succeeded
@@ -104,26 +77,7 @@ class DeviceMonitor:
             )
             await asyncio.sleep(delay)
 
-    async def _refresh_server(
-        self, server: ServerConfig, *, allow_grace: bool = False
-    ) -> bool:
-        async with self._lock:
-            task = self._in_flight.get(server.host)
-            if task is None or task.done():
-                task = asyncio.create_task(
-                    self._poll_once(server, allow_grace=allow_grace),
-                    name=f"device-refresh:{server.host}",
-                )
-                self._in_flight[server.host] = task
-
-        try:
-            return await task
-        finally:
-            async with self._lock:
-                if self._in_flight.get(server.host) is task and task.done():
-                    del self._in_flight[server.host]
-
-    async def _poll_once(self, server: ServerConfig, *, allow_grace: bool) -> bool:
+    async def _poll_once(self, server: ServerConfig) -> bool:
         timeout = self._probe_timeout_seconds
         try:
             snapshot = await _COLLECTORS[server.device_type](
@@ -134,35 +88,32 @@ class DeviceMonitor:
             snapshot = replace(snapshot, last_seen=datetime.now(UTC))
         except Exception as exc:
             reason = _format_probe_error(exc, timeout)
-            async with self._lock:
-                failures = self._consecutive_failures.get(server.host, 0) + 1
-                self._consecutive_failures[server.host] = failures
-                previous = self._snapshots.get(server.host)
-                logger.warning("Polling %s failed (%d): %s", server.host, failures, reason)
-                if allow_grace and failures == 1 and previous and previous.devices and not previous.is_stale:
-                    return False
-                if previous and previous.devices:
-                    snapshot = replace(
-                        previous,
-                        is_stale=True,
-                        warnings=[f"Polling failed ({reason}); showing last known data"],
-                    )
-                else:
-                    snapshot = ServerSnapshot(
-                        name=server.host,
-                        last_seen=None,
-                        is_stale=True,
-                        device_type=server.device_type,
-                        devices=[],
-                        warnings=[f"Polling failed ({reason}); no data available"],
-                    )
-                self._snapshots[server.host] = snapshot
+            failures = self._consecutive_failures.get(server.host, 0) + 1
+            self._consecutive_failures[server.host] = failures
+            previous = self._snapshots.get(server.host)
+            logger.warning("Polling %s failed (%d): %s", server.host, failures, reason)
+            if failures == 1 and previous and previous.devices and not previous.is_stale:
+                return False
+            if previous and previous.devices:
+                snapshot = replace(
+                    previous,
+                    is_stale=True,
+                    warnings=[f"Polling failed ({reason}); showing last known data"],
+                )
+            else:
+                snapshot = ServerSnapshot(
+                    name=server.host,
+                    last_seen=None,
+                    is_stale=True,
+                    device_type=server.device_type,
+                    devices=[],
+                    warnings=[f"Polling failed ({reason}); no data available"],
+                )
+            self._snapshots[server.host] = snapshot
             return False
 
-        async with self._lock:
-            self._consecutive_failures[server.host] = 0
-            self._last_success_at[server.host] = asyncio.get_running_loop().time()
-            self._snapshots[server.host] = snapshot
+        self._consecutive_failures[server.host] = 0
+        self._snapshots[server.host] = snapshot
         return True
 
 

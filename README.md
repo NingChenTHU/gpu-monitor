@@ -10,7 +10,7 @@ GPU Monitor is a small browser-based dashboard for checking GPU or NPU usage acr
 
 - Monitor multiple GPU or NPU servers from one page.
 - Show accelerator memory usage, utilization, and active process owners.
-- Refresh automatically and provide a manual Refresh button.
+- Refresh automatically in the background and update the dashboard live.
 - Keep the last known accelerator data visible when a server is temporarily unreachable.
 - Update server cards independently, so a slow host does not block the rest of the dashboard.
 

@@ -3,7 +3,7 @@ from importlib.metadata import PackageNotFoundError, version as package_version
 from importlib.resources import files
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -50,17 +50,6 @@ def create_app(config_path: Path) -> FastAPI:
     @app.get("/api/snapshots", response_model=list[ServerSnapshot])
     async def get_snapshots(request: Request) -> list[ServerSnapshot]:
         return request.app.state.device_monitor.get_snapshots()
-
-    @app.post("/api/servers/{server_name}/refresh", response_model=ServerSnapshot)
-    async def refresh_server(
-        request: Request, server_name: str, force: bool = False
-    ) -> ServerSnapshot:
-        try:
-            return await request.app.state.device_monitor.refresh_snapshot(
-                server_name, force=force
-            )
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail="Server not found") from exc
 
     @app.get("/api/config")
     async def get_config(request: Request) -> dict[str, int | list[str]]:
