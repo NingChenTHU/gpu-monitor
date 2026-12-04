@@ -21,13 +21,25 @@ _NPU_SNAPSHOT_PROBE = (
     "'$2 ~ /^[[:space:]]*[0-9]+[[:space:]]+[^[:space:]]/ "
     "{gsub(/^[ \\t]+|[ \\t]+$/, \"\", $2); split($2, a, /[[:space:]]+/); print a[1]}' "
     "| sort -nu); "
+    "tmpdir=$(mktemp -d); "
+    'for id in $ids; do '
+    'npu-smi info -t proc-mem -i "$id" >"$tmpdir/$id" 2>/dev/null & '
+    "done; "
+    "wait; "
     'for id in $ids; do '
     'printf "__NPU_ID__ %s\\n" "$id"; '
-    'npu-smi info -t proc-mem -i "$id" 2>/dev/null || true; '
+    'cat "$tmpdir/$id" 2>/dev/null || true; '
     "done; "
+    "pids=$(awk -F'|' "
+    "'{for (i=1; i<=NF; i++) if ($i ~ /^[[:space:]]*[1-9][0-9]*[[:space:]]*$/) "
+    "{gsub(/[ \\t]/, \"\", $i); print $i}}' "
+    '"$tmpdir"/* 2>/dev/null | sort -u | paste -sd, -); '
+    'rm -rf "$tmpdir"; '
     "fi; "
     "printf '__PS__\\n'; "
-    "ps -eo pid,user --no-headers 2>/dev/null || true; "
+    'if [ -n "$pids" ]; then '
+    'ps -o pid,user --no-headers -p "$pids" 2>/dev/null || true; '
+    "fi; "
     'exit "$npu_status"'
 )
 

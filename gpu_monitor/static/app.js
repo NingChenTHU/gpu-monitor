@@ -4,7 +4,9 @@ const refreshStatus = document.querySelector("#refresh-status");
 const serverCards = new Map();
 const serverSnapshots = new Map();
 const refreshingServers = new Set();
+const MAX_SNAPSHOT_POLL_MS = 3000;
 let serverNames = [];
+let loadingSnapshots = false;
 
 function escapeHtml(text) {
     return text
@@ -64,18 +66,41 @@ function renderPrimaryProcess(processes) {
     return `<span>${escapeHtml(primary.user)} · ${procGb} GB</span>${more}`;
 }
 
-async function loadAll(force = false) {
+async function loadSnapshots() {
+    if (loadingSnapshots) {
+        return;
+    }
+    if (!serverNames.length) {
+        renderEmpty();
+        return;
+    }
+    loadingSnapshots = true;
     try {
+        const response = await fetch("/api/snapshots");
+        if (!response.ok) {
+            throw new Error(`/api/snapshots responded with ${response.status}`);
+        }
+        const snapshots = await response.json();
         renderRefreshStatus("");
-        renderPlaceholders();
-        await refreshServers(force);
+        if (!snapshots.length) {
+            renderEmpty();
+            return;
+        }
+        snapshots.forEach((snapshot) => renderSingleServer(snapshot));
     } catch (error) {
         renderRefreshStatus(`Error: ${error.message}`, "error");
+    } finally {
+        loadingSnapshots = false;
     }
 }
 
-async function refreshServers(force) {
-    await Promise.all(serverNames.map((serverName) => refreshServer(serverName, force)));
+async function forceRefreshAll() {
+    renderRefreshStatus("");
+    if (!serverNames.length) {
+        renderEmpty();
+        return;
+    }
+    await Promise.all(serverNames.map((serverName) => refreshServer(serverName, true)));
 }
 
 async function refreshServer(serverName, force) {
@@ -108,39 +133,25 @@ async function loadConfig() {
     return Number(config.poll_interval_seconds) * 1000;
 }
 
-function renderPlaceholders() {
-    if (!serverNames.length) {
-        serverCards.clear();
-        serverSnapshots.clear();
-        serverGrid.innerHTML = '<p class="empty">No servers configured yet.</p>';
-        return;
-    }
-    serverNames.forEach((serverKey) => {
-        if (serverCards.has(serverKey)) {
-            return;
-        }
-        const card = document.createElement("div");
-        const snapshot = placeholderSnapshot(serverKey);
-        serverCards.set(serverKey, card);
-        serverSnapshots.set(serverKey, snapshot);
-        renderServerCard(card, snapshot);
-        serverGrid.appendChild(card);
-    });
+function renderEmpty() {
+    serverCards.clear();
+    serverSnapshots.clear();
+    serverGrid.innerHTML = '<p class="empty">No servers configured yet.</p>';
 }
 
-function placeholderSnapshot(serverName) {
-    return {
-        name: serverName,
-        last_seen: null,
-        is_stale: true,
-        devices: [],
-        warnings: ["Waiting for first data"],
-    };
+function ensureServerCard(serverName) {
+    let card = serverCards.get(serverName);
+    if (!card) {
+        card = document.createElement("div");
+        serverCards.set(serverName, card);
+        serverGrid.appendChild(card);
+    }
+    return card;
 }
 
 function renderSingleServer(server) {
     serverSnapshots.set(server.name, server);
-    const card = serverCards.get(server.name);
+    const card = ensureServerCard(server.name);
     renderServerCard(card, server);
 }
 
@@ -255,9 +266,19 @@ function renderRefreshStatus(message, variant = "") {
 async function start() {
     try {
         const pollInterval = await loadConfig();
-        refreshButton.addEventListener("click", () => loadAll(true));
-        loadAll();
-        setInterval(() => loadAll(), pollInterval);
+        refreshButton.addEventListener("click", () => forceRefreshAll());
+        document.addEventListener?.("visibilitychange", () => {
+            if (!document.hidden) {
+                loadSnapshots();
+            }
+        });
+        await loadSnapshots();
+        const snapshotInterval = Math.max(1000, Math.min(MAX_SNAPSHOT_POLL_MS, pollInterval));
+        setInterval(() => {
+            if (!document.hidden) {
+                loadSnapshots();
+            }
+        }, snapshotInterval);
     } catch (error) {
         renderRefreshStatus(`Error: ${error.message}`, "error");
     }

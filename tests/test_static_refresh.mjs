@@ -72,12 +72,9 @@ function waitFor(condition) {
     });
 }
 
-test("initial load does not render a loading row", async () => {
-    const serverGrid = new FakeElement();
-    const refreshButton = new FakeButton();
-    const refreshStatus = new FakeElement();
-
+function setupDom(serverGrid, refreshButton, refreshStatus) {
     globalThis.document = {
+        hidden: false,
         querySelector(selector) {
             if (selector === "#server-grid") {
                 return serverGrid;
@@ -90,7 +87,18 @@ test("initial load does not render a loading row", async () => {
             }
             return null;
         },
+        createElement() {
+            return new FakeElement();
+        },
     };
+}
+
+test("initial load does not render a loading row", async () => {
+    const serverGrid = new FakeElement();
+    const refreshButton = new FakeButton();
+    const refreshStatus = new FakeElement();
+
+    setupDom(serverGrid, refreshButton, refreshStatus);
     globalThis.fetch = async () => new Promise(() => {});
 
     const appUrl = pathToFileURL("gpu_monitor/static/app.js");
@@ -105,20 +113,7 @@ test("config load errors render in refresh status", async () => {
     const refreshButton = new FakeButton();
     const refreshStatus = new FakeElement();
 
-    globalThis.document = {
-        querySelector(selector) {
-            if (selector === "#server-grid") {
-                return serverGrid;
-            }
-            if (selector === "#refresh-button") {
-                return refreshButton;
-            }
-            if (selector === "#refresh-status") {
-                return refreshStatus;
-            }
-            return null;
-        },
-    };
+    setupDom(serverGrid, refreshButton, refreshStatus);
     globalThis.fetch = async () => ({ ok: false, status: 500 });
 
     const appUrl = pathToFileURL("gpu_monitor/static/app.js");
@@ -136,25 +131,12 @@ test("scheduled refresh keeps existing content while fetching new data", async (
     const refreshStatus = new FakeElement();
     let scheduledRefresh;
 
-    globalThis.document = {
-        querySelector(selector) {
-            if (selector === "#server-grid") {
-                return serverGrid;
-            }
-            if (selector === "#refresh-button") {
-                return refreshButton;
-            }
-            if (selector === "#refresh-status") {
-                return refreshStatus;
-            }
-            return null;
-        },
-    };
+    setupDom(serverGrid, refreshButton, refreshStatus);
     globalThis.setInterval = (callback) => {
         scheduledRefresh = callback;
         return 1;
     };
-    globalThis.fetch = async (url, options) => {
+    globalThis.fetch = async (url) => {
         if (url === "/api/config") {
             return {
                 ok: true,
@@ -178,12 +160,12 @@ test("scheduled refresh keeps existing content while fetching new data", async (
     assert.equal(serverGrid.innerHTML, '<p class="empty">No servers configured yet.</p>');
 });
 
-test("refresh reuses existing server cards for stable server names", async () => {
+test("snapshot polling reuses existing server cards for stable server names", async () => {
     const serverGrid = new FakeElement();
     const refreshButton = new FakeButton();
     const refreshStatus = new FakeElement();
     let scheduledRefresh;
-    let serverRequests = 0;
+    let snapshotRequests = 0;
 
     const makeServer = (name, memoryUsedMb) => ({
         name,
@@ -202,28 +184,12 @@ test("refresh reuses existing server cards for stable server names", async () =>
         ],
     });
 
-    globalThis.document = {
-        querySelector(selector) {
-            if (selector === "#server-grid") {
-                return serverGrid;
-            }
-            if (selector === "#refresh-button") {
-                return refreshButton;
-            }
-            if (selector === "#refresh-status") {
-                return refreshStatus;
-            }
-            return null;
-        },
-        createElement() {
-            return new FakeElement();
-        },
-    };
+    setupDom(serverGrid, refreshButton, refreshStatus);
     globalThis.setInterval = (callback) => {
         scheduledRefresh = callback;
         return 1;
     };
-    globalThis.fetch = async (url, options) => {
+    globalThis.fetch = async (url) => {
         if (url === "/api/config") {
             return {
                 ok: true,
@@ -232,20 +198,15 @@ test("refresh reuses existing server cards for stable server names", async () =>
                 },
             };
         }
-        if (url === "/api/servers/gpu-a/refresh" && options?.method === "POST") {
-            serverRequests += 1;
+        if (url === "/api/snapshots") {
+            snapshotRequests += 1;
             return {
                 ok: true,
                 async json() {
-                    return makeServer("gpu-a", serverRequests === 1 ? 1000 : 2000);
-                },
-            };
-        }
-        if (url === "/api/servers/gpu-b/refresh" && options?.method === "POST") {
-            return {
-                ok: true,
-                async json() {
-                    return makeServer("gpu-b", 3000);
+                    return [
+                        makeServer("gpu-a", snapshotRequests === 1 ? 1000 : 2000),
+                        makeServer("gpu-b", 3000),
+                    ];
                 },
             };
         }
@@ -258,11 +219,11 @@ test("refresh reuses existing server cards for stable server names", async () =>
     await waitFor(() => typeof scheduledRefresh === "function");
 
     assert.equal(serverGrid.innerHTML, "");
-
     const firstCards = [...serverGrid.children];
     serverGrid.clearWrites = 0;
 
-    await scheduledRefresh();
+    scheduledRefresh();
+    await waitFor(() => snapshotRequests === 2);
 
     assert.equal(serverGrid.clearWrites, 0);
     assert.equal(serverGrid.children[0], firstCards[0]);
@@ -274,25 +235,9 @@ test("device names prefer backend display names", async () => {
     const refreshButton = new FakeButton();
     const refreshStatus = new FakeElement();
 
-    globalThis.document = {
-        querySelector(selector) {
-            if (selector === "#server-grid") {
-                return serverGrid;
-            }
-            if (selector === "#refresh-button") {
-                return refreshButton;
-            }
-            if (selector === "#refresh-status") {
-                return refreshStatus;
-            }
-            return null;
-        },
-        createElement() {
-            return new FakeElement();
-        },
-    };
+    setupDom(serverGrid, refreshButton, refreshStatus);
     globalThis.setInterval = () => 1;
-    globalThis.fetch = async (url, options) => {
+    globalThis.fetch = async (url) => {
         if (url === "/api/config") {
             return {
                 ok: true,
@@ -301,36 +246,38 @@ test("device names prefer backend display names", async () => {
                 },
             };
         }
-        if (url === "/api/servers/gpu-a/refresh" && options?.method === "POST") {
+        if (url === "/api/snapshots") {
             return {
                 ok: true,
                 async json() {
-                    return {
-                        name: "gpu-a",
-                        last_seen: "2026-01-01T12:00:00Z",
-                        is_stale: false,
-                        warnings: [],
-                        devices: [
-                            {
-                                index: 0,
-                                name: "NVIDIA H100 PCIe",
-                                display_name: "H100 PCIe",
-                                memory_used_mb: 1000,
-                                memory_total_mb: 81559,
-                                utilization_percent: 20,
-                                processes: [],
-                            },
-                            {
-                                index: 1,
-                                name: "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
-                                display_name: "RTX PRO 6000 Blackwell Workstation Edition",
-                                memory_used_mb: 2000,
-                                memory_total_mb: 98304,
-                                utilization_percent: 40,
-                                processes: [],
-                            },
-                        ],
-                    };
+                    return [
+                        {
+                            name: "gpu-a",
+                            last_seen: "2026-01-01T12:00:00Z",
+                            is_stale: false,
+                            warnings: [],
+                            devices: [
+                                {
+                                    index: 0,
+                                    name: "NVIDIA H100 PCIe",
+                                    display_name: "H100 PCIe",
+                                    memory_used_mb: 1000,
+                                    memory_total_mb: 81559,
+                                    utilization_percent: 20,
+                                    processes: [],
+                                },
+                                {
+                                    index: 1,
+                                    name: "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+                                    display_name: "RTX PRO 6000 Blackwell Workstation Edition",
+                                    memory_used_mb: 2000,
+                                    memory_total_mb: 98304,
+                                    utilization_percent: 40,
+                                    processes: [],
+                                },
+                            ],
+                        },
+                    ];
                 },
             };
         }
@@ -360,25 +307,9 @@ test("device names fall back to names without device type labels", async () => {
     const refreshButton = new FakeButton();
     const refreshStatus = new FakeElement();
 
-    globalThis.document = {
-        querySelector(selector) {
-            if (selector === "#server-grid") {
-                return serverGrid;
-            }
-            if (selector === "#refresh-button") {
-                return refreshButton;
-            }
-            if (selector === "#refresh-status") {
-                return refreshStatus;
-            }
-            return null;
-        },
-        createElement() {
-            return new FakeElement();
-        },
-    };
+    setupDom(serverGrid, refreshButton, refreshStatus);
     globalThis.setInterval = () => 1;
-    globalThis.fetch = async (url, options) => {
+    globalThis.fetch = async (url) => {
         if (url === "/api/config") {
             return {
                 ok: true,
@@ -387,31 +318,30 @@ test("device names fall back to names without device type labels", async () => {
                 },
             };
         }
-        if (
-            url === "/api/servers/npu-a/refresh"
-            && options?.method === "POST"
-        ) {
+        if (url === "/api/snapshots") {
             return {
                 ok: true,
                 async json() {
-                    return {
-                        name: "npu-a",
-                        device_type: "npu",
-                        last_seen: "2026-01-01T12:00:00Z",
-                        is_stale: false,
-                        warnings: [],
-                        devices: [
-                            {
-                                index: 0,
-                                device_type: "npu",
-                                name: "Ascend 910B",
-                                memory_used_mb: 2048,
-                                memory_total_mb: 65536,
-                                utilization_percent: 45,
-                                processes: [],
-                            },
-                        ],
-                    };
+                    return [
+                        {
+                            name: "npu-a",
+                            device_type: "npu",
+                            last_seen: "2026-01-01T12:00:00Z",
+                            is_stale: false,
+                            warnings: [],
+                            devices: [
+                                {
+                                    index: 0,
+                                    device_type: "npu",
+                                    name: "Ascend 910B",
+                                    memory_used_mb: 2048,
+                                    memory_total_mb: 65536,
+                                    utilization_percent: 45,
+                                    processes: [],
+                                },
+                            ],
+                        },
+                    ];
                 },
             };
         }
@@ -432,11 +362,10 @@ test("device names fall back to names without device type labels", async () => {
     assert.doesNotMatch(deviceHeader, /NPU #0/);
 });
 
-test("per-server refresh renders fast servers before slow servers finish", async () => {
+test("manual per-server refresh renders fast servers before slow servers finish", async () => {
     const serverGrid = new FakeElement();
     const refreshButton = new FakeButton();
     const refreshStatus = new FakeElement();
-    let scheduledRefresh;
     let resolveSlowRefresh;
 
     const makeServer = (name, memoryUsedMb) => ({
@@ -456,27 +385,8 @@ test("per-server refresh renders fast servers before slow servers finish", async
         ],
     });
 
-    globalThis.document = {
-        querySelector(selector) {
-            if (selector === "#server-grid") {
-                return serverGrid;
-            }
-            if (selector === "#refresh-button") {
-                return refreshButton;
-            }
-            if (selector === "#refresh-status") {
-                return refreshStatus;
-            }
-            return null;
-        },
-        createElement() {
-            return new FakeElement();
-        },
-    };
-    globalThis.setInterval = (callback) => {
-        scheduledRefresh = callback;
-        return 1;
-    };
+    setupDom(serverGrid, refreshButton, refreshStatus);
+    globalThis.setInterval = () => 1;
     globalThis.fetch = async (url, options) => {
         if (url === "/api/config") {
             return {
@@ -486,7 +396,15 @@ test("per-server refresh renders fast servers before slow servers finish", async
                 },
             };
         }
-        if (url === "/api/servers/gpu-a/refresh" && options?.method === "POST") {
+        if (url === "/api/snapshots") {
+            return {
+                ok: true,
+                async json() {
+                    return [makeServer("gpu-a", 1000), makeServer("gpu-b", 1000)];
+                },
+            };
+        }
+        if (url === "/api/servers/gpu-a/refresh?force=true" && options?.method === "POST") {
             return new Promise((resolve) => {
                 resolveSlowRefresh = () =>
                     resolve({
@@ -497,7 +415,7 @@ test("per-server refresh renders fast servers before slow servers finish", async
                     });
             });
         }
-        if (url === "/api/servers/gpu-b/refresh" && options?.method === "POST") {
+        if (url === "/api/servers/gpu-b/refresh?force=true" && options?.method === "POST") {
             return {
                 ok: true,
                 async json() {
@@ -511,20 +429,21 @@ test("per-server refresh renders fast servers before slow servers finish", async
     const appUrl = pathToFileURL("gpu_monitor/static/app.js");
     appUrl.search = `?t=${Date.now()}-partial`;
     await import(appUrl.href);
-    await waitFor(() => typeof scheduledRefresh === "function" && serverGrid.children.length === 2);
+    await waitFor(() => serverGrid.children.length === 2);
 
     const firstCards = [...serverGrid.children];
     firstCards[0].clearWrites = 0;
     firstCards[1].clearWrites = 0;
 
-    scheduledRefresh();
+    const clickPromise = refreshButton.click();
     await waitFor(() => firstCards[1].clearWrites > firstCards[0].clearWrites);
 
     assert.equal(firstCards[0].className.includes("refreshing"), true);
     assert.equal(firstCards[1].className.includes("refreshing"), false);
 
     resolveSlowRefresh();
-    await waitFor(() => !firstCards[0].className.includes("refreshing"));
+    await clickPromise;
+    assert.equal(firstCards[0].className.includes("refreshing"), false);
 });
 
 test("manual refresh leaves button enabled and skips servers already refreshing", async () => {
@@ -534,23 +453,7 @@ test("manual refresh leaves button enabled and skips servers already refreshing"
     let forceRefreshRequests = 0;
     let resolveForceRefresh;
 
-    globalThis.document = {
-        querySelector(selector) {
-            if (selector === "#server-grid") {
-                return serverGrid;
-            }
-            if (selector === "#refresh-button") {
-                return refreshButton;
-            }
-            if (selector === "#refresh-status") {
-                return refreshStatus;
-            }
-            return null;
-        },
-        createElement() {
-            return new FakeElement();
-        },
-    };
+    setupDom(serverGrid, refreshButton, refreshStatus);
     globalThis.setInterval = () => 1;
     globalThis.fetch = async (url, options) => {
         if (url === "/api/config") {
@@ -561,17 +464,19 @@ test("manual refresh leaves button enabled and skips servers already refreshing"
                 },
             };
         }
-        if (url === "/api/servers/gpu-a/refresh" && options?.method === "POST") {
+        if (url === "/api/snapshots") {
             return {
                 ok: true,
                 async json() {
-                    return {
-                        name: "gpu-a",
-                        last_seen: null,
-                        is_stale: true,
-                        warnings: ["Waiting for first data"],
-                        devices: [],
-                    };
+                    return [
+                        {
+                            name: "gpu-a",
+                            last_seen: null,
+                            is_stale: true,
+                            warnings: ["Waiting for first data"],
+                            devices: [],
+                        },
+                    ];
                 },
             };
         }

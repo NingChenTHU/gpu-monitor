@@ -1,5 +1,7 @@
 import asyncio
 from contextlib import contextmanager
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from typing import Any
@@ -32,16 +34,22 @@ class SSHMonitorClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, "ok\n")
         self.assertEqual(
             captured["args"],
-            ("ssh", "-o", "BatchMode=yes", "gpu-a", "nvidia-smi"),
+            ("ssh", "-n", "-T", "-o", "BatchMode=yes", "gpu-a", "nvidia-smi"),
         )
+        self.assertEqual(captured["kwargs"]["stdin"], asyncio.subprocess.DEVNULL)
         self.assertIsNotNone(captured["kwargs"]["stdout"])
+        if sys.platform == "win32":
+            self.assertEqual(
+                captured["kwargs"]["creationflags"],
+                subprocess.CREATE_NO_WINDOW,
+            )
 
     async def test_ssh_command_writes_direct_options_to_openssh_config(self) -> None:
         captured: dict[str, Any] = {}
 
         async def fake_create_subprocess_exec(*args: str, **kwargs: Any) -> object:
             captured["args"] = args
-            config_path = args[4]
+            config_path = args[6]
             captured["config"] = config_path
             captured["config_text"] = config_path.read_text(encoding="utf-8")
             return FakeProcess(stdout="ok\n")
@@ -72,10 +80,10 @@ class SSHMonitorClientTests(unittest.IsolatedAsyncioTestCase):
                 client.close()
 
         self.assertEqual(
-            captured["args"][:5],
-            ("ssh", "-o", "BatchMode=yes", "-F", captured["config"]),
+            captured["args"][:7],
+            ("ssh", "-n", "-T", "-o", "BatchMode=yes", "-F", captured["config"]),
         )
-        self.assertEqual(captured["args"][5:], ("gpu-a", "nvidia-smi"))
+        self.assertEqual(captured["args"][7:], ("gpu-a", "nvidia-smi"))
         self.assertIn("Host gpu-a\n", captured["config_text"])
         self.assertIn("    HostName 10.0.0.11\n", captured["config_text"])
         self.assertIn("    User tester\n", captured["config_text"])
@@ -132,11 +140,15 @@ class SSHMonitorClientTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 client.close()
 
-        self.assertEqual(captured_args[0][:4], ("ssh", "-o", "BatchMode=yes", "-F"))
-        self.assertEqual(captured_args[1][:4], ("ssh", "-o", "BatchMode=yes", "-F"))
-        self.assertEqual(captured_args[0][4], captured_args[1][4])
-        self.assertEqual(captured_args[0][5:], ("gpu-a", "nvidia-smi"))
-        self.assertEqual(captured_args[1][5:], ("gpu-a", "uptime"))
+        self.assertEqual(
+            captured_args[0][:6], ("ssh", "-n", "-T", "-o", "BatchMode=yes", "-F")
+        )
+        self.assertEqual(
+            captured_args[1][:6], ("ssh", "-n", "-T", "-o", "BatchMode=yes", "-F")
+        )
+        self.assertEqual(captured_args[0][6], captured_args[1][6])
+        self.assertEqual(captured_args[0][7:], ("gpu-a", "nvidia-smi"))
+        self.assertEqual(captured_args[1][7:], ("gpu-a", "uptime"))
 
     async def test_ssh_command_failure_raises_plain_runtime_error(self) -> None:
         async def fake_create_subprocess_exec(*args: str, **kwargs: Any) -> object:
@@ -154,7 +166,7 @@ class SSHMonitorClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(type(context.exception), RuntimeError)
         self.assertEqual(
             str(context.exception),
-            "SSH probe failed with exit code 2: nvidia-smi",
+            "SSH probe failed with exit code 2: boom",
         )
 
     async def test_cancelled_ssh_command_kills_child_process(self) -> None:

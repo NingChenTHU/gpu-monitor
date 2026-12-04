@@ -42,7 +42,7 @@ class DeviceMonitorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(snapshot.devices[0].uuid, "GPU-a")
         self.assertEqual(
             snapshot.warnings,
-            ["Polling failed; showing last known data"],
+            ["Polling failed (timed out after 30s); showing last known data"],
         )
 
     async def test_snapshot_collection_maps_process_details_from_sections(self) -> None:
@@ -86,30 +86,57 @@ class DeviceMonitorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("npu-smi", client.probes[0])
         self.assertNotIn("nvidia-smi", client.probes[0])
 
-    async def test_snapshot_collection_uses_server_connect_timeout_for_probe_timeout(self) -> None:
-        server = ServerConfig(host="gpu-a", ssh_options={"ConnectTimeout": 12})
+    async def test_snapshot_collection_decouples_probe_timeout_from_connect_timeout(self) -> None:
+        server = ServerConfig(host="gpu-a", ssh_options={"ConnectTimeout": 5})
         client = FakeSSHClient()
         monitor = DeviceMonitor([server], client)
 
         await monitor.refresh_snapshot(server.host, force=True)
 
-        self.assertEqual(client.timeouts, [12.0])
+        self.assertEqual(client.timeouts, [30.0])
 
-    async def test_snapshot_collection_defaults_probe_timeout_below_poll_interval(self) -> None:
+    async def test_snapshot_collection_uses_configured_probe_timeout(self) -> None:
+        client = FakeSSHClient()
+        monitor = DeviceMonitor([SERVER], client, probe_timeout_seconds=15.0)
+
+        await monitor.refresh_snapshot(SERVER.host, force=True)
+
+        self.assertEqual(client.timeouts, [15.0])
+
+    async def test_failed_refresh_does_not_block_next_non_force_retry(self) -> None:
+        client = FakeSSHClient(fail=True)
+        monitor = DeviceMonitor([SERVER], client, poll_interval_seconds=20)
+
+        first = await monitor.refresh_snapshot(SERVER.host)
+        self.assertTrue(first.is_stale)
+
+        client.fail = False
+        second = await monitor.refresh_snapshot(SERVER.host)
+        self.assertFalse(second.is_stale)
+        self.assertEqual(len(client.probes), 2)
+
+    async def test_background_polling_populates_snapshots_and_tolerates_single_hiccup(self) -> None:
         client = FakeSSHClient()
         monitor = DeviceMonitor([SERVER], client, poll_interval_seconds=20)
 
-        await monitor.refresh_snapshot(SERVER.host, force=True)
+        monitor.start()
+        try:
+            for _ in range(50):
+                if not monitor.get_snapshots()[0].is_stale:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertFalse(monitor.get_snapshots()[0].is_stale)
+            self.assertEqual(monitor.get_snapshots()[0].devices[0].uuid, "GPU-a")
 
-        self.assertEqual(client.timeouts, [19.0])
+            client.fail = True
+            await monitor._refresh_server(SERVER, allow_grace=True)
+            self.assertFalse(monitor.get_snapshots()[0].is_stale)
 
-    async def test_snapshot_collection_caps_default_probe_timeout(self) -> None:
-        client = FakeSSHClient()
-        monitor = DeviceMonitor([SERVER], client, poll_interval_seconds=300)
-
-        await monitor.refresh_snapshot(SERVER.host, force=True)
-
-        self.assertEqual(client.timeouts, [30.0])
+            await monitor._refresh_server(SERVER, allow_grace=True)
+            self.assertTrue(monitor.get_snapshots()[0].is_stale)
+            self.assertIn("timed out", monitor.get_snapshots()[0].warnings[0])
+        finally:
+            await monitor.stop()
 
     async def test_snapshot_collection_keeps_gpu_data_when_optional_sections_are_missing(self) -> None:
         client = FakeSSHClient(

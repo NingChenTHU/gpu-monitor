@@ -25,8 +25,20 @@ class ApiTests(unittest.TestCase):
         paths = {route.path for route in app.routes}
 
         self.assertNotIn("/api/servers/refresh", paths)
+        self.assertIn("/api/snapshots", paths)
         self.assertIn("/api/servers/{server_name}/refresh", paths)
         self.assertIn("/api/config", paths)
+
+    def test_snapshots_endpoint_returns_cached_snapshots(self) -> None:
+        app = create_test_app()
+        app.state.device_monitor = FakeMonitor()
+        client = TestClient(app)
+
+        response = client.get("/api/snapshots")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.json()), 1)
+        self.assertEqual(response.json()[0]["name"], "gpu-a")
 
     def test_single_server_refresh_returns_one_snapshot(self) -> None:
         app = create_test_app()
@@ -80,6 +92,9 @@ class FakeMonitor:
     def __init__(self) -> None:
         self.snapshot = ServerSnapshot(name="gpu-a")
         self.single_refreshes: list[tuple[str, bool]] = []
+
+    def get_snapshots(self) -> list[ServerSnapshot]:
+        return [self.snapshot]
 
     async def refresh_snapshot(
         self, server_name: str, *, force: bool = False
