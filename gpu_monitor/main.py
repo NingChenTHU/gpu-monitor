@@ -1,7 +1,9 @@
 from contextlib import asynccontextmanager
+import hashlib
 from importlib.metadata import PackageNotFoundError, version as package_version
 from importlib.resources import files
 from pathlib import Path
+import re
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
@@ -13,6 +15,32 @@ from gpu_monitor.monitor import DeviceMonitor
 from gpu_monitor.ssh_client import SSHMonitorClient
 
 STATIC_DIR = files("gpu_monitor") / "static"
+_STATIC_ASSET_PATTERN = re.compile(r'(["\'])/static/([^"\'?#]+)\1')
+
+
+class NoCacheStaticFiles(StaticFiles):
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers.setdefault("Cache-Control", "no-cache")
+        return response
+
+
+def _render_index_html(static_dir=None) -> str:
+    target_dir = STATIC_DIR if static_dir is None else static_dir
+    html = (target_dir / "index.html").read_text(encoding="utf-8")
+
+    def _version_asset(match: re.Match[str]) -> str:
+        quote, asset_path = match.group(1), match.group(2)
+        parts = [part for part in asset_path.split("/") if part]
+        if not parts or ".." in parts:
+            return match.group(0)
+        asset_file = target_dir.joinpath(*parts)
+        if not asset_file.is_file():
+            return match.group(0)
+        digest = hashlib.sha256(asset_file.read_bytes()).hexdigest()[:12]
+        return f"{quote}/static/{asset_path}?v={digest}{quote}"
+
+    return _STATIC_ASSET_PATTERN.sub(_version_asset, html)
 
 
 def _get_app_version() -> str:
@@ -45,7 +73,7 @@ def create_app(config_path: Path) -> FastAPI:
             ssh_client.close()
 
     app = FastAPI(title="GPU Monitor", version=_get_app_version(), lifespan=lifespan)
-    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+    app.mount("/static", NoCacheStaticFiles(directory=str(STATIC_DIR)), name="static")
 
     @app.get("/api/snapshots", response_model=list[ServerSnapshot])
     async def get_snapshots(request: Request) -> list[ServerSnapshot]:
@@ -57,6 +85,9 @@ def create_app(config_path: Path) -> FastAPI:
 
     @app.get("/", response_class=HTMLResponse)
     async def index() -> HTMLResponse:
-        return HTMLResponse((STATIC_DIR / "index.html").read_text(encoding="utf-8"))
+        return HTMLResponse(
+            _render_index_html(),
+            headers={"Cache-Control": "no-cache"},
+        )
 
     return app
