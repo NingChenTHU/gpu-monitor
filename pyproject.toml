@@ -1,6 +1,6 @@
 [project]
 name = "gpu-server-monitor"
-version = "0.5.0"
+version = "0.5.1"
 description = "GPU cluster monitoring service"
 readme = "README.md"
 authors = [
